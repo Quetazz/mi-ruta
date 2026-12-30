@@ -1,4 +1,4 @@
-import { parseAddresses, mergeDuplicates, completeAddress, hasPlace, hasZip, sameStreet, isNear, nearest, median, optimize, haversine, stopLink, legLink, LEG, parseFlex, mergeFlex, byNumber, missingNumbers, ranges } from './logic.js?v=8';
+import { parseAddresses, mergeDuplicates, completeAddress, hasPlace, hasZip, sameStreet, isNear, nearest, median, optimize, haversine, stopLink, legLink, LEG, parseFlex, mergeFlex, byNumber, missingNumbers, ranges } from './logic.js?v=9';
 const $ = id => document.getElementById(id);
 const KEY = 'mi-ruta';
 let st = { stops: [], ordered: false, nav: 'google', mode: 'flex', skipped: [] }, busy = false;
@@ -138,19 +138,22 @@ async function drawMap() {
     if (j.code === 'Ok') put(j.routes[0].geometry.coordinates.map(([x, y]) => [y, x]));
   } catch {}
 }
-// Satélite con nombres de calles por defecto; el otro modo es el mapa de calles oscuro.
+// Satélite con nombres de calles por defecto; el otro modo es el mapa de calles claro.
 const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
 let base;
 function showBase() {
   const sat = st.view !== 'streets';
-  $('mapView').textContent = sat ? 'Ver mapa de calles' : 'Ver satélite';
-  $('map').classList.toggle('dark', !sat);
+  $('mapView').title = sat ? 'Ver mapa de calles' : 'Ver satélite';
+  $('mapView').setAttribute('aria-label', $('mapView').title);
+  $('map').classList.toggle('sat', sat);
   if (!base) return;
   base.clearLayers();
-  const tiles = (url, attribution) => L.tileLayer(url, { maxZoom: 19, attribution }).addTo(base);
-  if (!sat) return tiles('https://tile.openstreetmap.org/{z}/{x}/{y}.png', '© OpenStreetMap');
-  tiles(ESRI + 'World_Imagery/MapServer/tile/{z}/{y}/{x}', 'Imágenes © Esri, Maxar, Earthstar Geographics');
-  for (const name of ['World_Transportation', 'World_Boundaries_and_Places']) tiles(`${ESRI}Reference/${name}/MapServer/tile/{z}/{y}/{x}`);
+  const tiles = (url, options) => L.tileLayer(url, { maxZoom: 19, ...options }).addTo(base);
+  if (!sat) return tiles('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' });
+  tiles(ESRI + 'World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution: 'Imágenes © Esri, Maxar, Earthstar Geographics', className: 'sat-img' });
+  // Las líneas de calles van semitransparentes para que no tapen la foto.
+  tiles(ESRI + 'Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', { opacity: .65, className: 'sat-roads' });
+  tiles(ESRI + 'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}');
 }
 $('mapView').onclick = () => { st.view = st.view === 'streets' ? 'satellite' : 'streets'; save(); showBase(); };
 function fitMap() { map.fitBounds(L.latLngBounds(st.stops.filter(s => s.lat != null).map(s => [s.lat, s.lng])), { padding: [30, 30], maxZoom: 16, animate: false }); }
