@@ -1,4 +1,4 @@
-import { parseAddresses, mergeDuplicates, completeAddress, hasPlace, hasZip, isNear, nearest, median, optimize, haversine, stopLink, legLink, LEG } from './logic.js?v=3';
+import { parseAddresses, mergeDuplicates, completeAddress, hasPlace, hasZip, sameStreet, isNear, nearest, median, optimize, haversine, stopLink, legLink, LEG } from './logic.js?v=4';
 const $ = id => document.getElementById(id);
 const KEY = 'mi-ruta';
 let st = { stops: [], ordered: false, nav: 'google', zone: '', start: '' }, busy = false;
@@ -184,7 +184,7 @@ async function census(q) {
   const name = `censo${++cb}`; let data; window[name] = d => { data = d; };
   try { await loadScript(`https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?benchmark=Public_AR_Current&format=jsonp&callback=${name}&address=${encodeURIComponent(q)}`, 12000); }
   catch { return []; } finally { setTimeout(() => { window[name] = () => {}; }); }
-  return (data?.result?.addressMatches || []).map(m => ({ lat: m.coordinates.y, lng: m.coordinates.x, matched: m.matchedAddress, house: m.matchedAddress.match(/^\S+/)?.[0] || '' }));
+  return (data?.result?.addressMatches || []).map(m => ({ lat: m.coordinates.y, lng: m.coordinates.x, matched: m.matchedAddress, street: m.matchedAddress.split(',')[0] }));
 }
 async function getJson(url, ms = 12000) { const r = await fetch(url, { signal: AbortSignal.timeout(ms) }); if (!r.ok) throw Error(r.status); return r.json(); }
 async function osmGet(path) {
@@ -199,34 +199,35 @@ async function osm(q, refs = []) {
     box = `&bounded=1&viewbox=${Math.min(...ln) - 1},${Math.max(...la) + .9},${Math.max(...ln) + 1},${Math.min(...la) - .9}`;
   }
   return (await osmGet(`search?countrycodes=us&limit=5${box}&q=${encodeURIComponent(q)}`))
-    .map(m => ({ lat: +m.lat, lng: +m.lon, matched: m.display_name, house: m.address?.house_number || '', home: homeOf(m) }));
+    .map(m => ({ lat: +m.lat, lng: +m.lon, matched: m.display_name, street: `${m.address?.house_number || ''} ${m.address?.road || ''}`, home: homeOf(m) }));
 }
 function homeOf(m) {
   const a = m?.address || {}, state = a['ISO3166-2-lvl4']?.split('-')[1], city = a.city || a.town || a.village || a.municipality || a.suburb || a.county;
   return state && city ? { city, state } : null;
 }
-const same = (a, b) => (a || '').toLowerCase() === (b || '').toLowerCase();
 /* ctx: home = ciudad y estado por defecto, refs = puntos conocidos (GPS, zona, salida), cities = ciudades ya vistas en esta ruta.
    Devuelve la ubicación o { error }; nunca acepta un resultado fuera de la zona. Lanza error si no hay conexión. */
 async function locate(address, ctx) {
-  const known = hasPlace(address), num = address.match(/^\s*(\S+)/)?.[1], zip = hasZip(address) && address.match(/\b\d{5}(?=(?:-\d{4})?\s*$)/)?.[0];
+  const known = hasPlace(address), street = address.split(',')[0].replace(/(\D)\s+\d{5}(-\d{4})?$/, '$1'), zip = hasZip(address) && address.match(/\b\d{5}(?=(?:-\d{4})?\s*$)/)?.[0];
   const near = c => isNear(c, ctx.refs), result = (c, approx) => ({ lat: c.lat, lng: c.lng, matched: c.matched, approx });
-  let far = false;
+  const exact = c => sameStreet(c.street, street);
+  let far = false, loose = null;
   if (known) {
     const q = completeAddress(address, ctx.home);
     for (const search of [() => census(q), () => osm(q)]) {
       const all = await search(), ok = all.filter(near);
       if (all.length && !ok.length) far = true;
-      const c = nearest(ok.filter(x => same(x.house, num)), ctx.refs) || ok[0];
-      if (c) return result(c, !same(c.house, num) || !!(zip && !c.matched.includes(zip)));
+      const c = nearest(ok.filter(exact), ctx.refs);
+      if (c) return result(c, !!(zip && !c.matched.includes(zip)));
+      loose ||= ok[0];
     }
+    if (loose) return result(loose, true); // Misma ciudad, pero la calle o el número no coinciden del todo.
   } else if (!ctx.home && !ctx.cities.size) return { error: 'Falta la ciudad. Agrégala aquí o escribe tu zona en Ajustes.' };
   // Sin ciudad, o con una ciudad o código postal mal leídos: probar la calle solo dentro de la zona.
   if (!ctx.refs.length && known) return { error: far ? 'La encontré muy lejos.' : 'No la encontré. Revisa la calle, la ciudad y el código postal.' };
-  const street = address.split(',')[0].replace(/\s+\d{5}(-\d{4})?$/, '');
   const cities = [...new Set([...(ctx.home ? [`${ctx.home.city}, ${ctx.home.state}`] : []), ...ctx.cities].map(c => c.toUpperCase()))].slice(0, 6);
-  let cands = (await Promise.all(cities.map(c => census(`${street}, ${c}`)))).flat().filter(c => near(c) && same(c.house, num));
-  if (!cands.length && ctx.refs.length) cands = (await osm(street, ctx.refs)).filter(c => near(c) && same(c.house, num));
+  let cands = (await Promise.all(cities.map(c => census(`${street}, ${c}`)))).flat().filter(c => near(c) && exact(c));
+  if (!cands.length && ctx.refs.length) cands = (await osm(street, ctx.refs)).filter(c => near(c) && exact(c));
   // Sin ciudad en la foto siempre queda marcada para que la compares.
   if (cands.length) return result(nearest(cands, ctx.center ? [ctx.center] : ctx.refs), true);
   return { error: far ? 'Solo la encontré lejos de tu zona. Revisa la ciudad y el código postal.' : known ? 'No la encontré. Revisa la calle, la ciudad y el código postal.' : 'No la encontré cerca de ti. Agrega la ciudad o el código postal.' };
@@ -267,7 +268,7 @@ $('route').onclick = async () => {
     }
     const todo = pending(); let offline = false;
     // Descartar ubicaciones guardadas por la versión anterior o que quedaron fuera de la zona.
-    for (const s of todo) if (s.lat != null && (s.gv !== 3 || !isNear(s, refs))) for (const k of ['lat', 'lng', 'matched', 'approx']) delete s[k];
+    for (const s of todo) if (s.lat != null && (s.gv !== 4 || !isNear(s, refs))) for (const k of ['lat', 'lng', 'matched', 'approx']) delete s[k];
     const ctx = { home, refs, cities: new Set(), center: null };
     const learn = () => {
       const sure = todo.filter(s => s.lat != null && !s.approx);
@@ -282,7 +283,7 @@ $('route').onclick = async () => {
       const s = queue[i];
       say(`Ubicando dirección ${i + 1} de ${queue.length}…`);
       delete s.error;
-      try { const g = await locate(s.address, ctx); Object.assign(s, g, { gv: 3 }); learn(); }
+      try { const g = await locate(s.address, ctx); Object.assign(s, g, { gv: 4 }); learn(); }
       catch { s.error = 'No se pudo buscar. Revisa tu conexión e inténtalo otra vez.'; offline = true; }
     }
     // Sin ubicación ni zona, comparar cada parada con el centro del grupo.

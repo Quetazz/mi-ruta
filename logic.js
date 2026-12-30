@@ -62,6 +62,12 @@ export function completeAddress(address, home) {
   return STATE.test(' ' + place) ? address : `${address}, ${home.state}`;
 }
 
+// Compara número, nombre, tipo (Ave, Dr…) y orientación (NW, SW…), sin importar abreviaturas.
+const SHORT = Object.fromEntries(('STREET ST,AVENUE AVE,AV AVE,ROAD RD,DRIVE DR,LANE LN,COURT CT,BOULEVARD BLVD,PLACE PL,TERRACE TER,TERR TER,CIRCLE CIR,PARKWAY PKWY,HIGHWAY HWY,TRAIL TRL,SQUARE SQ,POINT PT,COVE CV,CROSSING XING,PLAZA PLZ,ALLEY ALY,CAUSEWAY CSWY,EXPRESSWAY EXPY,BEND BND,HOLLOW HOLW,RIDGE RDG,NORTH N,SOUTH S,EAST E,WEST W,NORTHWEST NW,NORTHEAST NE,SOUTHWEST SW,SOUTHEAST SE,SAINT ST,'
+  + 'FIRST 1,SECOND 2,THIRD 3,FOURTH 4,FIFTH 5,SIXTH 6,SEVENTH 7,EIGHTH 8,NINTH 9,TENTH 10').split(',').map(x => x.split(' ')));
+const streetKey = s => s.toUpperCase().replace(/['’.]/g, '').split(/[^A-Z0-9]+/).filter(Boolean).map(w => SHORT[w] || w.replace(/^(\d+)(?:ST|ND|RD|TH)$/, '$1')).sort().join(' ');
+export const sameStreet = (a, b) => streetKey(a) === streetKey(b);
+
 // Ninguna parada puede quedar a más de esta distancia de tu zona.
 export const MAX_KM = 100;
 export const isNear = (p, refs, km = MAX_KM) => !refs.length || refs.some(r => haversine(r, p) <= km * 1000);
