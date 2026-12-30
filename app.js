@@ -1,8 +1,9 @@
-import { parseAddresses, mergeDuplicates, completeAddress, hasPlace, hasZip, sameStreet, isNear, nearest, median, optimize, haversine, stopLink, legLink, LEG } from './logic.js?v=4';
+import { parseAddresses, mergeDuplicates, completeAddress, hasPlace, hasZip, sameStreet, isNear, nearest, median, optimize, haversine, stopLink, legLink, LEG, parseFlex, mergeFlex, byNumber, missingNumbers, ranges } from './logic.js?v=5';
 const $ = id => document.getElementById(id);
 const KEY = 'mi-ruta';
-let st = { stops: [], ordered: false, nav: 'google', zone: '', start: '' }, busy = false;
+let st = { stops: [], ordered: false, nav: 'google', start: '', mode: 'flex', skipped: [] }, busy = false;
 try { st = { ...st, ...JSON.parse(localStorage.getItem(KEY)) }; } catch {}
+delete st.zone;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch {} };
 const say = t => { $('status').textContent = t; };
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -10,7 +11,9 @@ const appName = { google: 'Google Maps', waze: 'Waze', apple: 'Apple Maps' };
 // En iPhone la navegación debe salir de donde estás. En computadora, los mapas no trazan la ruta sin una salida.
 const isPhone = /iPhone|iPad|iPod/.test(navigator.userAgent);
 const departure = () => isPhone ? null : st.stops.filter(s => s.done && s.lat != null).at(-1) || st.origin || null;
-const number = s => st.stops.indexOf(s) + 1;
+const number = s => s.n ?? Math.max(0, ...st.stops.map(x => x.n || 0)) + st.stops.filter(x => x.n == null).indexOf(s) + 1;
+const tags = s => [s.retry && 'Reintentar', s.due && `Antes de las ${s.due}`].filter(Boolean);
+const chips = s => el('div', { className: 'chips' }, ...tags(s).map(t => el('span', { className: t === 'Reintentar' ? 'chip retry' : 'chip', textContent: t })));
 const pending = () => st.stops.filter(s => !s.done);
 
 function render() {
@@ -19,7 +22,8 @@ function render() {
   n.hidden = !ready; n.replaceChildren();
   if (ready) {
     const s = left[0];
-    n.append(el('div', { className: 'soft', textContent: `Próxima parada (${number(s)} de ${st.stops.length})` }),
+    n.append(el('div', { className: 'head' }, el('span', { className: 'badge', textContent: number(s) }),
+      el('div', {}, el('div', { className: 'soft', textContent: 'Próxima parada' }), chips(s))),
       el('strong', { textContent: s.address }));
     if (s.unit) n.append(el('p', { textContent: s.unit }));
     if (s.approx) n.append(el('p', { className: 'warn', textContent: 'Ubicación dudosa. Verifica la dirección en la app de Flex.' }));
@@ -28,25 +32,32 @@ function render() {
       el('button', { textContent: 'Entregado, siguiente', onclick: () => { s.done = true; say(left.length === 1 ? 'Terminaste todas las paradas.' : ''); render(); } })));
   }
   $('listBox').hidden = !st.stops.length;
+  const gaps = missingNumbers(st.stops, st.skipped), total = st.stops.length, delivered = total - left.length;
+  $('missing').hidden = !gaps.length;
+  $('missing').textContent = gaps.length ? `Faltan las paradas ${ranges(gaps)}. Agrega esa captura.` : '';
+  $('progress').hidden = !total; $('bar').style.width = total ? `${delivered / total * 100}%` : 0;
+  $('progressText').textContent = `${delivered} de ${total} entregadas`;
   $('count').textContent = `${left.length} ${left.length === 1 ? 'parada pendiente' : 'paradas pendientes'}`;
-  $('list').replaceChildren(...st.stops.map((s, i) => {
+  $('list').replaceChildren(...st.stops.map(s => {
     const input = el('input', { value: s.address, onchange: () => {
       s.address = input.value.trim(); for (const k of ['lat', 'lng', 'matched', 'approx', 'error']) delete s[k];
       if (!s.address) st.stops = st.stops.filter(x => x !== s);
       st.ordered = false; render();
     } });
-    input.setAttribute('aria-label', `Dirección ${i + 1}`);
+    input.setAttribute('aria-label', `Dirección de la parada ${number(s)}`);
     const del = el('button', { textContent: '×', onclick: () => { st.stops = st.stops.filter(x => x !== s); render(); } });
     del.setAttribute('aria-label', `Quitar ${s.address}`);
     const box = el('div', {}, input);
+    if (tags(s).length) box.append(chips(s));
     if (s.unit) box.append(el('p', { className: 'soft', textContent: s.unit }));
     if (s.error) box.append(el('p', { className: 'warn', textContent: s.error }));
     else if (s.matched) box.append(el('p', { className: s.approx ? 'warn' : 'soft', textContent: (s.approx ? 'Revisa, encontré: ' : 'Encontrada: ') + s.matched }));
     if (s.done) box.append(el('button', { textContent: 'Volver a pendiente', style: 'font-size:16px;margin-top:6px', onclick: () => { s.done = false; render(); } }));
-    return el('li', { className: s.done ? 'done' : '' }, el('span', { className: 'num', textContent: i + 1 }), box, del);
+    return el('li', { className: s.done ? 'done' : '' }, el('span', { className: 'num', textContent: number(s) }), box, del);
   }));
-  $('route').textContent = st.ordered ? 'Volver a ordenar desde aquí' : 'Ordenar la ruta';
-  $('route').hidden = !left.length;
+  $('route').textContent = st.ordered && st.mode === 'flex' ? 'Actualizar la ruta' : st.ordered ? 'Volver al orden de Flex' : 'Crear la ruta';
+  $('route').hidden = $('optimize').hidden = !left.length;
+  $('route').classList.toggle('go', !st.ordered);
   const legs = $('legs'); legs.replaceChildren();
   if (ready && st.nav === 'waze') legs.append(el('p', { className: 'soft', textContent: 'Waze recibe una parada a la vez. Al terminar cada una, vuelve aquí y toca «Entregado, siguiente».' }));
   else if (ready && left.length > 1) for (let i = 0; i < left.length; i += LEG) {
@@ -90,6 +101,7 @@ async function drawMap() {
     m.bindPopup(() => {
       const box = el('div', {}, el('b', { textContent: `Parada ${number(s)}${s.done ? ' (entregada)' : ''}` }), el('div', { textContent: s.address }));
       if (s.unit) box.append(el('div', { textContent: s.unit }));
+      if (tags(s).length) box.append(chips(s));
       if (s.approx) box.append(el('div', { className: 'warn', textContent: 'Ubicación dudosa' }));
       if (!s.done) box.append(el('a', { className: 'btn go', href: stopLink(st.nav, s, departure()), target: '_blank', rel: 'noopener', textContent: `Ir con ${appName[st.nav]}` }));
       box.append(el('button', { textContent: s.done ? 'Volver a pendiente' : 'Entregado', onclick: () => { map.closePopup(); s.done = !s.done; render(); } }));
@@ -102,7 +114,7 @@ async function drawMap() {
   if (lineKey === key) return;
   lineKey = key; line.clearLayers();
   if (shown.length < 2) return;
-  const put = (pts, dash) => { if (lineKey === key) { line.clearLayers(); L.polyline(pts, { color: '#1f3f8f', weight: 4, opacity: .65, dashArray: dash, interactive: false }).addTo(line); } };
+  const put = (pts, dash) => { if (lineKey === key) { line.clearLayers(); L.polyline(pts, { color: '#00b8d4', weight: 4, opacity: .9, dashArray: dash, interactive: false }).addTo(line); } };
   put(shown.map(s => [s.lat, s.lng]), '6 8'); // Recta provisional hasta tener las calles.
   try {
     const j = await getJson(`https://router.project-osrm.org/route/v1/driving/${key}?overview=full&geometries=geojson`, 20000);
@@ -119,11 +131,20 @@ $('mapSize').onclick = () => { fullMap(!$('mapBox').classList.contains('full'));
 function add(text) {
   const before = st.stops.length, found = parseAddresses(text);
   const known = new Map(st.stops.map(s => [s.address, s]));
-  st.stops = mergeDuplicates([...st.stops, ...found]).map(s => Object.assign(known.get(s.address) || s, s));
+  st.stops = byNumber(mergeDuplicates([...st.stops, ...found]).map(s => Object.assign(known.get(s.address) || s, s)));
   const added = st.stops.length - before;
-  if (added) st.ordered = false;
+  if (added) { st.ordered = false; st.mode = 'flex'; }
   render();
-  return { found: found.length, added };
+  return { found: found.length, added, replaced: 0 };
+}
+function addFlex({ stops, done }) {
+  st.skipped = [...new Set([...st.skipped, ...done])].filter(n => !stops.some(s => s.n === n));
+  for (const s of st.stops) if (done.includes(s.n)) s.done = true;
+  const r = mergeFlex(st.stops, stops);
+  st.stops = r.stops;
+  if (r.added || r.replaced) { st.ordered = false; st.mode = 'flex'; }
+  render();
+  return { found: stops.length + done.length, added: r.added, replaced: r.replaced };
 }
 
 let worker;
@@ -144,31 +165,98 @@ function loadScript(src, ms) {
     document.head.append(s);
   });
 }
-// Gris, tamaño legible y texto oscuro sobre fondo claro (también para capturas en modo oscuro).
-async function prepare(file) {
+async function loadImage(file) {
   const url = URL.createObjectURL(file), img = new Image();
   try { img.src = url; await img.decode(); } finally { URL.revokeObjectURL(url); }
-  const k = Math.min(2, 1800 / img.naturalWidth, 4500 / img.naturalHeight), c = el('canvas');
-  c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
-  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, c.width, c.height);
-  const d = x.getImageData(0, 0, c.width, c.height), p = d.data; let sum = 0;
-  for (let i = 0; i < p.length; i += 4) { const g = p[i] * .3 + p[i + 1] * .59 + p[i + 2] * .11; p[i] = p[i + 1] = p[i + 2] = g; sum += g; }
-  if (sum / (p.length / 4) < 110) for (let i = 0; i < p.length; i += 4) p[i] = p[i + 1] = p[i + 2] = 255 - p[i];
-  x.putImageData(d, 0, 0); return c;
+  const c = el('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
+  return c;
 }
-function setBusy(b) { busy = b; $('photos').disabled = $('route').disabled = $('addText').disabled = $('clear').disabled = b; $('photosLabel').style.opacity = b ? .5 : 1; $('list').inert = b; }
+const pixels = c => c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+// Recorta una zona, la amplía y pinta cada pixel como gris según 'tone'.
+function crop(src, x, y, w, h, k, tone, pad = 0) {
+  const c = el('canvas'); c.width = Math.round(w * k) + pad * 2; c.height = Math.round(h * k) + pad * 2;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(src, x, y, w, h, pad, pad, c.width - pad * 2, c.height - pad * 2);
+  const d = g.getImageData(pad, pad, c.width - pad * 2, c.height - pad * 2);
+  tone(d); g.putImageData(d, pad, pad); return c;
+}
+// Gris, con texto oscuro sobre fondo claro (también para capturas en modo oscuro).
+function plain(src) {
+  const k = Math.min(2, 1800 / src.width, 4500 / src.height);
+  return crop(src, 0, 0, src.width, src.height, k, d => {
+    const p = d.data; let sum = 0;
+    for (let i = 0; i < p.length; i += 4) { const g = p[i] * .3 + p[i + 1] * .59 + p[i + 2] * .11; p[i] = p[i + 1] = p[i + 2] = g; sum += g; }
+    if (sum / (p.length / 4) < 110) for (let i = 0; i < p.length; i += 4) p[i] = p[i + 1] = p[i + 2] = 255 - p[i];
+  });
+}
+// Círculos numerados de Flex: manchas en la columna izquierda, de tamaño parecido al de un número.
+function findBadges(src) {
+  const { data: p } = pixels(src), w = src.width, rows = [];
+  const diff = (x, y, bg) => { const i = (y * w + x) * 4; return Math.abs(p[i] - p[bg]) + Math.abs(p[i + 1] - p[bg + 1]) + Math.abs(p[i + 2] - p[bg + 2]); };
+  for (let y = 0; y < src.height; y++) {
+    const bg = (y * w + Math.round(w * .02)) * 4; let n = 0;
+    for (let x = Math.round(w * .06); x < w * .13; x++) if (diff(x, y, bg) > 60) n++;
+    if (n > w * .025 && diff(Math.round(w * .165), y, bg) <= 60) rows.push(y);
+  }
+  const blobs = [];
+  for (const y of rows) { const b = blobs.at(-1); if (b && y - b.bottom <= 3) b.bottom = y; else blobs.push({ top: y, bottom: y }); }
+  return blobs.filter(b => b.bottom - b.top > w * .035 && b.bottom - b.top < w * .1);
+}
+async function readFlex(w, src) {
+  const blobs = findBadges(src);
+  if (!blobs.length) return null;
+  const W = src.width, k = 1.5, left = W * .155;
+  // Texto a la derecha de los números, corrigiendo el fondo fila por fila (las entregadas van en gris).
+  const back = pixels(crop(src, W * .02, 0, 1, src.height, 1, () => {})).data;
+  const text = crop(src, left, 0, W - left, src.height, k, d => {
+    const p = d.data;
+    for (let y = 0; y < d.height; y++) {
+      const j = Math.min(src.height - 1, Math.floor(y / k)) * 4, bg = back[j] * .3 + back[j + 1] * .59 + back[j + 2] * .11, gain = bg > 50 ? 2.4 : 1.3;
+      for (let x = 0; x < d.width; x++) { const i = (y * d.width + x) * 4; p[i] = p[i + 1] = p[i + 2] = 255 - Math.min(255, Math.abs(p[i] * .3 + p[i + 1] * .59 + p[i + 2] * .11 - bg) * gain); }
+    }
+  });
+  await w.setParameters({ tessedit_char_whitelist: '', tessedit_pageseg_mode: '6' });
+  const { data } = await w.recognize(text);
+  if (!/entregar|se espera|entregado|itinerar|deliver|expected/i.test(data.text)) return null;
+  const lines = data.lines.map(l => ({ text: l.text.trim(), y: (l.bbox.y0 + l.bbox.y1) / 2 / k }));
+  await w.setParameters({ tessedit_char_whitelist: '0123456789', tessedit_pageseg_mode: '7' });
+  for (const b of blobs) {
+    const digits = crop(src, W * .0675, b.bottom - W * .057, W * .052, W * .036, 4, d => {
+      const p = d.data;
+      for (let i = 0; i < p.length; i += 4) p[i] = p[i + 1] = p[i + 2] = Math.min(p[i], p[i + 1], p[i + 2]) > 160 ? 0 : 255;
+    }, 24);
+    b.n = parseInt((await w.recognize(digits)).data.text, 10) || null;
+  }
+  await w.setParameters({ tessedit_char_whitelist: '', tessedit_pageseg_mode: '6' });
+  // Los números de una captura van seguidos: corregir el que no encaje con sus vecinos.
+  blobs.forEach((b, i) => {
+    const prev = blobs[i - 1]?.n, next = blobs[i + 1]?.n, after = blobs[i + 2]?.n;
+    if (prev && next && next - prev === 2) b.n = prev + 1;
+    else if (!prev && next && after === next + 1) b.n = next - 1 || null;
+    else if (prev && (!b.n || b.n <= prev || b.n > prev + 5)) b.n = prev + 1;
+  });
+  const r = parseFlex(blobs.filter(b => b.n), lines, W);
+  return r.stops.length || r.done.length ? r : null;
+}
+function setBusy(b) { busy = b; $('photos').disabled = $('optimize').disabled = $('route').disabled = $('addText').disabled = $('clear').disabled = b; $('photosLabel').style.opacity = b ? .5 : 1; $('list').inert = b; }
 
 $('photos').onchange = async e => {
   const files = [...e.target.files]; e.target.value = ''; if (!files.length || busy) return;
-  setBusy(true); let found = 0, added = 0, bad = 0;
+  setBusy(true); let found = 0, added = 0, bad = 0, replaced = 0;
   try {
     say('Preparando el lector de fotos…');
     const w = await getWorker();
     for (let i = 0; i < files.length; i++) {
       say(`Leyendo foto ${i + 1} de ${files.length}…`);
-      try { const r = add((await w.recognize(await prepare(files[i]))).data.text); found += r.found; added += r.added; if (!r.found) bad++; } catch { bad++; }
+      try {
+        const src = await loadImage(files[i]), flex = await readFlex(w, src);
+        const r = flex ? addFlex(flex) : add((await w.recognize(plain(src))).data.text);
+        found += r.found; added += r.added; replaced += r.replaced; if (!r.found) bad++;
+      } catch (err) { console.error(err); bad++; }
     }
-    say(found ? `Agregué ${added} ${added === 1 ? 'dirección' : 'direcciones'}.${found > added ? ` ${found - added} ya estaban en la lista.` : ''}${bad ? ` No encontré direcciones en ${bad} foto(s).` : ''}` : 'No encontré direcciones. Usa una captura de pantalla nítida de la lista, o pégalas como texto.');
+    say(found ? `Agregué ${added} ${added === 1 ? 'parada' : 'paradas'}.${replaced ? ` Cambié ${replaced} que tenían el mismo número; si es una ruta nueva, borra las anteriores.` : ''}${bad ? ` No encontré direcciones en ${bad} foto(s).` : ''}` : 'No encontré direcciones. Usa una captura de pantalla nítida de la lista, o pégalas como texto.');
   } catch { say('No pude cargar el lector de fotos. Revisa tu conexión e inténtalo otra vez.'); }
   setBusy(false);
 };
@@ -222,7 +310,7 @@ async function locate(address, ctx) {
       loose ||= ok[0];
     }
     if (loose) return result(loose, true); // Misma ciudad, pero la calle o el número no coinciden del todo.
-  } else if (!ctx.home && !ctx.cities.size) return { error: 'Falta la ciudad. Agrégala aquí o escribe tu zona en Ajustes.' };
+  } else if (!ctx.home && !ctx.cities.size) return { error: 'Falta la ciudad. Agrégala aquí o activa la ubicación.' };
   // Sin ciudad, o con una ciudad o código postal mal leídos: probar la calle solo dentro de la zona.
   if (!ctx.refs.length && known) return { error: far ? 'La encontré muy lejos.' : 'No la encontré. Revisa la calle, la ciudad y el código postal.' };
   const cities = [...new Set([...(ctx.home ? [`${ctx.home.city}, ${ctx.home.state}`] : []), ...ctx.cities].map(c => c.toUpperCase()))].slice(0, 6);
@@ -244,30 +332,23 @@ async function matrix(pts) {
   return { m: pts.map(a => pts.map(b => haversine(a, b))), real: false };
 }
 
-$('route').onclick = async () => {
+async function createRoute(mode) {
   if (busy) return; setBusy(true);
   try {
-    say('Buscando tu punto de salida…');
-    const zone = st.zone.trim(), startText = st.start.trim(), gps = await here();
-    let origin = startText ? null : gps, home = null;
+    say('Buscando tu ubicación…');
+    const startText = st.start.trim(), gps = await here();
+    if (!gps && !startText) { say('Activa la ubicación para crear la ruta: en Ajustes del iPhone, Privacidad y seguridad, Localización, permítela para Safari. Luego vuelve a tocar el botón.'); return; }
+    let origin = gps, home = gps ? homeOf(await osmGet(`reverse?zoom=12&lat=${gps.lat.toFixed(3)}&lon=${gps.lng.toFixed(3)}`)) : null;
     const refs = gps ? [gps] : [];
-    if (zone) {
-      const [z] = await osm(zone);
-      if (!z?.home) { say('No encontré tu zona. Escríbela así en Ajustes: Miami, FL. O bórrala para usar tu ubicación.'); return; }
-      if (gps && !startText && !isNear(z, [gps], 160)) { say(`Tu zona en Ajustes (${z.home.city}, ${z.home.state}) está muy lejos de donde estás. Corrígela o bórrala para usar tu ubicación.`); return; }
-      home = z.home;
-      if (startText) refs.length = 0; // Planificando desde otro lugar: manda la zona.
-      refs.push({ lat: z.lat, lng: z.lng });
-    } else if (gps) home = homeOf(await osmGet(`reverse?zoom=12&lat=${gps.lat.toFixed(3)}&lon=${gps.lng.toFixed(3)}`));
     if (startText) {
-      const g = await locate(startText, { home, refs: zone ? refs : [], cities: new Set() });
+      const g = await locate(startText, { home, refs: [], cities: new Set() });
       if (g.error) { say('No encontré la dirección de salida. Corrígela en Ajustes.'); return; }
-      origin = g;
-      if (!zone) { refs.length = 0; const c = g.matched.split(', '); if (c.length === 4) home = { city: c[1], state: c[2] }; }
-      refs.push(origin);
+      origin = g; const c = g.matched.split(', ');
+      if (!gps && c.length === 4) home = { city: c[1], state: c[2] };
+      refs.push(g);
     }
     const todo = pending(); let offline = false;
-    // Descartar ubicaciones guardadas por la versión anterior o que quedaron fuera de la zona.
+    // Descartar ubicaciones guardadas por una versión anterior o que quedaron fuera de la zona.
     for (const s of todo) if (s.lat != null && (s.gv !== 4 || !isNear(s, refs))) for (const k of ['lat', 'lng', 'matched', 'approx']) delete s[k];
     const ctx = { home, refs, cities: new Set(), center: null };
     const learn = () => {
@@ -286,32 +367,29 @@ $('route').onclick = async () => {
       try { const g = await locate(s.address, ctx); Object.assign(s, g, { gv: 4 }); learn(); }
       catch { s.error = 'No se pudo buscar. Revisa tu conexión e inténtalo otra vez.'; offline = true; }
     }
-    // Sin ubicación ni zona, comparar cada parada con el centro del grupo.
-    const placed = todo.filter(s => s.lat != null);
-    if (!refs.length && placed.length > 2) { const mid = median(placed); for (const s of placed) if (!isNear(s, [mid])) { delete s.lat; delete s.lng; delete s.matched; s.error = 'Quedó muy lejos de las demás paradas. Revisa la ciudad y el código postal.'; } }
-    const bad = todo.filter(s => s.lat == null);
-    if (bad.length) { st.ordered = false; say(offline ? 'Falló la conexión al buscar direcciones. Inténtalo otra vez.' : `Corrige ${bad.length} ${bad.length === 1 ? 'dirección' : 'direcciones'} para crear la ruta.`); return; }
+    const bad = todo.filter(s => s.lat == null), doubt = todo.filter(s => s.approx).length;
+    const review = doubt && `Revisa ${doubt} ${doubt === 1 ? 'ubicación dudosa' : 'ubicaciones dudosas'}.`;
+    if (offline) { st.ordered = false; say('Falló la conexión al buscar direcciones. Inténtalo otra vez.'); return; }
+    st.origin = origin || null;
+    if (mode === 'flex') {
+      st.stops = byNumber(st.stops); st.mode = 'flex'; st.ordered = true;
+      say(['Ruta lista en el orden de Flex.', bad.length && `No ubiqué ${bad.length === 1 ? 'la parada' : 'las paradas'} ${bad.map(number).join(', ')}: corrígelas en la lista.`, review].filter(Boolean).join(' '));
+      return;
+    }
+    if (bad.length) { st.ordered = false; say(`Corrige ${bad.length} ${bad.length === 1 ? 'dirección' : 'direcciones'} para reordenar la ruta.`); return; }
     say('Calculando el mejor orden…');
-    const pts = origin ? [origin, ...todo] : todo;
-    let { m, real } = await matrix(pts);
-    // Sin punto de salida: nodo ficticio con costo cero, así cualquier parada puede ser la primera.
-    if (!origin) m = [Array(todo.length + 1).fill(0), ...m.map(r => [0, ...r])];
+    const { m, real } = await matrix([origin, ...todo]);
     await wait(30);
-    const order = optimize(m).slice(1).map(i => todo[i - 1]);
-    let secs = 0; const idx = [0, ...order.map(s => todo.indexOf(s) + 1)];
-    for (let i = 1; i < idx.length; i++) secs += m[idx[i - 1]][idx[i]];
-    st.stops = [...st.stops.filter(s => s.done), ...order]; st.ordered = true; st.origin = origin || null;
-    const doubt = order.filter(s => s.approx).length;
-    say([real ? `Ruta lista: unos ${Math.max(1, Math.round(secs / 60))} minutos manejando, sin tráfico ni entregas.` : 'Ruta lista, ordenada por distancia en línea recta porque no pude consultar las calles.',
-      !origin && 'No tuve tu ubicación, así que elegí la primera parada. Puedes escribir la salida en Ajustes.',
-      doubt && `Revisa ${doubt} ${doubt === 1 ? 'ubicación dudosa' : 'ubicaciones dudosas'}.`].filter(Boolean).join(' '));
-  } catch { say('No pude crear la ruta. Revisa tu conexión e inténtalo otra vez.'); }
+    const idx = optimize(m), order = idx.slice(1).map(i => todo[i - 1]);
+    let secs = 0; for (let i = 1; i < idx.length; i++) secs += m[idx[i - 1]][idx[i]];
+    st.stops = [...st.stops.filter(s => s.done), ...order]; st.mode = 'distance'; st.ordered = true;
+    say([real ? `Reordenada: unos ${Math.max(1, Math.round(secs / 60))} minutos manejando, sin tráfico ni entregas.` : 'Reordenada por distancia en línea recta porque no pude consultar las calles.',
+      todo.some(s => s.due) && 'Este orden no respeta las horas límite; revísalas.', review].filter(Boolean).join(' '));
+  } catch (err) { console.error(err); say('No pude crear la ruta. Revisa tu conexión e inténtalo otra vez.'); }
   finally { setBusy(false); render(); }
-};
-$('clear').onclick = () => { if (confirm('¿Borrar todas las paradas?')) { st.stops = []; st.ordered = false; say(''); render(); } };
-for (const k of ['nav', 'zone', 'start']) { $(k).value = st[k]; $(k).onchange = () => {
-  st[k] = $(k).value;
-  if (k === 'zone') { for (const s of pending()) for (const f of ['lat', 'lng', 'matched', 'approx', 'error']) delete s[f]; st.ordered = false; }
-  render();
-}; }
+}
+$('route').onclick = () => createRoute('flex');
+$('optimize').onclick = () => createRoute('distance');
+$('clear').onclick = () => { if (confirm('¿Borrar todas las paradas?')) { st.stops = []; st.skipped = []; st.mode = 'flex'; st.ordered = false; say(''); render(); } };
+for (const k of ['nav', 'start']) { $(k).value = st[k]; $(k).onchange = () => { st[k] = $(k).value; render(); }; }
 render();

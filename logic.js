@@ -137,12 +137,12 @@ export function optimize(m) {
   return best;
 }
 
-const place = s => s.matched || `${s.lat},${s.lng}`;
+const place = s => s.matched || (s.lat != null ? `${s.lat},${s.lng}` : s.address);
 // 'from' es opcional: sin él, la app de mapas del teléfono sale de la ubicación actual.
 const param = (name, from) => from ? `&${name}=${encodeURIComponent(place(from))}` : '';
 export function stopLink(app, s, from) {
   const q = encodeURIComponent(place(s));
-  if (app === 'waze') return `https://waze.com/ul?ll=${s.lat}%2C${s.lng}&navigate=yes`;
+  if (app === 'waze') return s.lat == null ? `https://waze.com/ul?q=${q}&navigate=yes` : `https://waze.com/ul?ll=${s.lat}%2C${s.lng}&navigate=yes`;
   if (app === 'apple') return `https://maps.apple.com/directions?destination=${q}${param('source', from)}&mode=driving`;
   return `https://www.google.com/maps/dir/?api=1&destination=${q}${param('origin', from)}&travelmode=driving&dir_action=navigate`;
 }
@@ -153,4 +153,60 @@ export function legLink(app, stops, from) {
   if (app === 'waze') return null;
   if (app === 'apple') return `https://maps.apple.com/directions?destination=${dest}${mid.map(w => '&waypoint=' + encodeURIComponent(w)).join('')}${param('source', from)}&mode=driving`;
   return `https://www.google.com/maps/dir/?api=1&destination=${dest}${mid.length ? '&waypoints=' + encodeURIComponent(mid.join('|')) : ''}${param('origin', from)}&travelmode=driving`;
+}
+
+// ---- Capturas de la «Lista de Itinerario» de Amazon Flex ----
+const SKIP = /se espera|expected|pr[oó]xima parada|next stop|entregar\s+\d|deliver\s+\d|reintentar|entregado|delivered|parada actual|despu[eé]s de que|las ver[aá]|itinerario|^#|\b[A-Z]\.[A-Z0-9]{2,4}\.[A-Z]{1,3}\b/i;
+/* badges: [{n, top}] círculos numerados; lines: [{text, y}] texto a su derecha; size: ancho de la captura.
+   Cada número es dueño de las líneas que hay hasta el siguiente. */
+export function parseFlex(badges, lines, width) {
+  const stops = [], done = [], sorted = [...badges].sort((a, b) => a.top - b.top);
+  sorted.forEach((b, i) => {
+    const from = b.top - width * .02, to = Math.min(sorted[i + 1]?.top - width * .02 || Infinity, b.top + width * .55);
+    const block = lines.filter(l => l.y >= from && l.y < to).sort((a, c) => a.y - c.y).map(l => ({ ...l, text: clean(l.text) })).filter(l => l.text);
+    const all = block.map(l => l.text).join('\n');
+    const retry = /reintentar|retry/i.test(all);
+    if (!retry && /entregado|delivered/i.test(all)) { done.push(b.n); return; }
+    const end = block.findIndex(l => /entregar\s+\d|deliver\s+\d/i.test(l.text));
+    const rows = (end < 0 ? block : block.slice(0, end)).map(l => l.text).filter(t => !SKIP.test(t) && t.length > 2);
+    const start = rows.findIndex(t => /^\d/.test(t));
+    if (start < 0) return;
+    const part = rows.slice(start), city = part.length > 1 ? part.pop() : '';
+    let street = part.join(' ').replace(/\bAPT(?=[A-Z0-9]{1,3}\b)/g, 'APT ');
+    const units = street.match(UNIT) || [];
+    street = clean(street.replace(UNIT, ' '));
+    const twice = street.match(/^(.*\D)\s+(\d+)$/); // "701 HOLLY LN 701"
+    if (twice && street.startsWith(twice[2] + ' ')) { street = twice[1]; units.push(twice[2]); }
+    const due = all.match(/(?:se espera para|expected by)\s*(\d{1,2}[:.]\d{2})\s*([ap])/i);
+    stops.push({ n: b.n, address: [street, city].filter(Boolean).join(', '), unit: clean(units.join(' ')),
+      due: due ? `${due[1].replace('.', ':')} ${due[2].toLowerCase()}.m.` : '', retry });
+  });
+  return { stops, done };
+}
+
+// Une paradas por su número de Flex; las capturas se pueden encimar.
+export function mergeFlex(list, found) {
+  const out = [...list]; let added = 0, replaced = 0;
+  for (const f of found) {
+    const i = out.findIndex(s => s.n === f.n);
+    if (i < 0) { out.push(f); added++; continue; }
+    const a = key(out[i].address), b = key(f.address);
+    if (a === b || a.startsWith(b)) { out[i].due ||= f.due; out[i].retry ||= f.retry; continue; }
+    if (!b.startsWith(a)) replaced++;
+    out[i] = f;
+  }
+  return { stops: byNumber(out), added, replaced };
+}
+export const byNumber = list => [...list].sort((a, b) => (a.n ?? 1e9) - (b.n ?? 1e9));
+export function missingNumbers(stops, done = []) {
+  const have = new Set([...stops.map(s => s.n), ...done].filter(Boolean));
+  const out = [];
+  for (let n = 1; n < Math.max(0, ...have); n++) if (!have.has(n)) out.push(n);
+  return out;
+}
+// [5,6,7,8,12] => "5 a 8, 12"
+export function ranges(nums) {
+  const out = [];
+  for (const n of nums) { const last = out.at(-1); if (last && last[1] === n - 1) last[1] = n; else out.push([n, n]); }
+  return out.map(([a, b]) => a === b ? `${a}` : `${a} a ${b}`).join(', ');
 }
