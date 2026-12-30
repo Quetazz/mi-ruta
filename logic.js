@@ -50,12 +50,29 @@ export function mergeDuplicates(items) {
   return [...seen.values()];
 }
 
-// Completa ciudad/estado con la zona del usuario ("Miami, FL 33101").
-export function completeAddress(address, zone) {
-  if (!zone || ZIP.test(address.replace(/^\d+/, '')) || /,\s*[A-Z]{2}$/i.test(address)) return address;
-  if (!address.includes(',')) return `${address}, ${zone}`;
-  const state = zone.match(/\b([A-Z]{2})\b(?=\s*\d{5}|\s*$)/);
-  return state ? `${address}, ${state[1]}` : `${address}, ${zone}`;
+const STATE = /[,\s](?:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|PR|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])$/i;
+const afterStreet = a => a.includes(',') ? a.slice(a.indexOf(',') + 1).trim() : '';
+export const hasPlace = a => !!afterStreet(a) || ZIP.test(a.replace(/^\s*\d+/, ''));
+export const hasZip = a => ZIP.test(a.replace(/^\s*\d+/, ''));
+// "1 Main St, Hialeah" + {city:'Miami', state:'FL'} => "1 Main St, Hialeah, FL"
+export function completeAddress(address, home) {
+  if (!home || hasZip(address)) return address;
+  const place = afterStreet(address);
+  if (!place) return `${address.replace(/,\s*$/, '')}, ${home.city}, ${home.state}`;
+  return STATE.test(' ' + place) ? address : `${address}, ${home.state}`;
+}
+
+// Ninguna parada puede quedar a más de esta distancia de tu zona.
+export const MAX_KM = 100;
+export const isNear = (p, refs, km = MAX_KM) => !refs.length || refs.some(r => haversine(r, p) <= km * 1000);
+export function nearest(cands, refs) {
+  if (!refs.length) return cands[0];
+  const d = c => Math.min(...refs.map(r => haversine(r, c)));
+  return [...cands].sort((x, y) => d(x) - d(y))[0];
+}
+export function median(pts) {
+  const mid = k => pts.map(p => p[k]).sort((x, y) => x - y)[Math.floor(pts.length / 2)];
+  return { lat: mid('lat'), lng: mid('lng') };
 }
 
 export function haversine(a, b) {
