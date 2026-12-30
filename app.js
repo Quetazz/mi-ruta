@@ -1,0 +1,197 @@
+import { parseAddresses, mergeDuplicates, completeAddress, optimize, haversine, stopLink, legLink, LEG } from './logic.js';
+const $ = id => document.getElementById(id);
+const KEY = 'mi-ruta';
+let st = { stops: [], ordered: false, nav: 'google', zone: '', start: '' }, busy = false;
+try { st = { ...st, ...JSON.parse(localStorage.getItem(KEY)) }; } catch {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch {} };
+const say = t => { $('status').textContent = t; };
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const appName = { google: 'Google Maps', waze: 'Waze', apple: 'Apple Maps' };
+// En iPhone la navegación debe salir de donde estás. En computadora, los mapas no trazan la ruta sin una salida.
+const isPhone = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const departure = () => isPhone ? null : st.stops.filter(s => s.done && s.lat != null).at(-1) || st.origin || null;
+const pending = () => st.stops.filter(s => !s.done);
+
+function render() {
+  save();
+  const left = pending(), n = $('next'), ready = st.ordered && left.length;
+  n.hidden = !ready; n.replaceChildren();
+  if (ready) {
+    const s = left[0];
+    n.append(el('div', { className: 'soft', textContent: `Próxima parada (${st.stops.length - left.length + 1} de ${st.stops.length})` }),
+      el('strong', { textContent: s.address }));
+    if (s.unit) n.append(el('p', { textContent: s.unit }));
+    if (s.approx) n.append(el('p', { className: 'warn', textContent: 'Ubicación dudosa. Verifica la dirección en la app de Flex.' }));
+    n.append(el('div', { className: 'stack' },
+      el('a', { className: 'btn go', href: stopLink(st.nav, s, departure()), target: '_blank', rel: 'noopener', textContent: `Ir con ${appName[st.nav]}` }),
+      el('button', { textContent: 'Entregado, siguiente', onclick: () => { s.done = true; say(left.length === 1 ? 'Terminaste todas las paradas.' : ''); render(); } })));
+  }
+  $('listBox').hidden = !st.stops.length;
+  $('count').textContent = `${left.length} ${left.length === 1 ? 'parada pendiente' : 'paradas pendientes'}`;
+  $('list').replaceChildren(...st.stops.map((s, i) => {
+    const input = el('input', { value: s.address, onchange: () => {
+      s.address = input.value.trim(); for (const k of ['lat', 'lng', 'matched', 'approx', 'error']) delete s[k];
+      if (!s.address) st.stops = st.stops.filter(x => x !== s);
+      st.ordered = false; render();
+    } });
+    input.setAttribute('aria-label', `Dirección ${i + 1}`);
+    const del = el('button', { textContent: '×', onclick: () => { st.stops = st.stops.filter(x => x !== s); render(); } });
+    del.setAttribute('aria-label', `Quitar ${s.address}`);
+    const box = el('div', {}, input);
+    if (s.unit) box.append(el('p', { className: 'soft', textContent: s.unit }));
+    if (s.error) box.append(el('p', { className: 'warn', textContent: s.error }));
+    else if (s.matched) box.append(el('p', { className: s.approx ? 'warn' : 'soft', textContent: (s.approx ? 'Revisa, encontré: ' : 'Encontrada: ') + s.matched }));
+    if (s.done) box.append(el('button', { textContent: 'Volver a pendiente', style: 'font-size:16px;margin-top:6px', onclick: () => { s.done = false; render(); } }));
+    return el('li', { className: s.done ? 'done' : '' }, el('span', { className: 'num', textContent: i + 1 }), box, del);
+  }));
+  $('route').textContent = st.ordered ? 'Volver a ordenar desde aquí' : 'Ordenar la ruta';
+  $('route').hidden = !left.length;
+  const legs = $('legs'); legs.replaceChildren();
+  if (ready && st.nav === 'waze') legs.append(el('p', { className: 'soft', textContent: 'Waze recibe una parada a la vez. Al terminar cada una, vuelve aquí y toca «Entregado, siguiente».' }));
+  else if (ready && left.length > 1) for (let i = 0; i < left.length; i += LEG) {
+    const g = left.slice(i, i + LEG);
+    let from = isPhone ? null : i ? left[i - 1] : departure(), to = g;
+    if (!isPhone && !from) { from = g[0]; to = g.slice(1); }
+    legs.append(el('a', { className: 'btn', href: legLink(st.nav, to, from), target: '_blank', rel: 'noopener', textContent: `Abrir paradas ${i + 1} a ${i + g.length} en ${appName[st.nav]}` }));
+  }
+}
+
+function add(text) {
+  const before = st.stops.length, found = parseAddresses(text);
+  const known = new Map(st.stops.map(s => [s.address, s]));
+  st.stops = mergeDuplicates([...st.stops, ...found]).map(s => Object.assign(known.get(s.address) || s, s));
+  const added = st.stops.length - before;
+  if (added) st.ordered = false;
+  render();
+  return { found: found.length, added };
+}
+
+let worker;
+async function getWorker() {
+  if (!worker) worker = (async () => {
+    if (!window.Tesseract) await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js', 30000);
+    const w = await Tesseract.createWorker('eng');
+    await w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '0' });
+    return w;
+  })().catch(e => { worker = null; throw e; });
+  return worker;
+}
+function loadScript(src, ms) {
+  return new Promise((ok, no) => {
+    const s = el('script', { src }), t = setTimeout(() => { s.remove(); no(Error('tiempo')); }, ms);
+    s.onload = () => { clearTimeout(t); s.remove(); ok(); };
+    s.onerror = () => { clearTimeout(t); s.remove(); no(Error('red')); };
+    document.head.append(s);
+  });
+}
+// Gris, tamaño legible y texto oscuro sobre fondo claro (también para capturas en modo oscuro).
+async function prepare(file) {
+  const url = URL.createObjectURL(file), img = new Image();
+  try { img.src = url; await img.decode(); } finally { URL.revokeObjectURL(url); }
+  const k = Math.min(2, 1800 / img.naturalWidth, 4500 / img.naturalHeight), c = el('canvas');
+  c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, c.width, c.height);
+  const d = x.getImageData(0, 0, c.width, c.height), p = d.data; let sum = 0;
+  for (let i = 0; i < p.length; i += 4) { const g = p[i] * .3 + p[i + 1] * .59 + p[i + 2] * .11; p[i] = p[i + 1] = p[i + 2] = g; sum += g; }
+  if (sum / (p.length / 4) < 110) for (let i = 0; i < p.length; i += 4) p[i] = p[i + 1] = p[i + 2] = 255 - p[i];
+  x.putImageData(d, 0, 0); return c;
+}
+function setBusy(b) { busy = b; $('photos').disabled = $('route').disabled = $('addText').disabled = $('clear').disabled = b; $('photosLabel').style.opacity = b ? .5 : 1; $('list').inert = b; }
+
+$('photos').onchange = async e => {
+  const files = [...e.target.files]; e.target.value = ''; if (!files.length || busy) return;
+  setBusy(true); let found = 0, added = 0, bad = 0;
+  try {
+    say('Preparando el lector de fotos…');
+    const w = await getWorker();
+    for (let i = 0; i < files.length; i++) {
+      say(`Leyendo foto ${i + 1} de ${files.length}…`);
+      try { const r = add((await w.recognize(await prepare(files[i]))).data.text); found += r.found; added += r.added; if (!r.found) bad++; } catch { bad++; }
+    }
+    say(found ? `Agregué ${added} ${added === 1 ? 'dirección' : 'direcciones'}.${found > added ? ` ${found - added} ya estaban en la lista.` : ''}${bad ? ` No encontré direcciones en ${bad} foto(s).` : ''}` : 'No encontré direcciones. Usa una captura de pantalla nítida de la lista, o pégalas como texto.');
+  } catch { say('No pude cargar el lector de fotos. Revisa tu conexión e inténtalo otra vez.'); }
+  setBusy(false);
+};
+$('addText').onclick = () => {
+  const r = add($('paste').value);
+  if (r.found) $('paste').value = '';
+  say(r.found ? `Agregué ${r.added} direcciones.` : 'No reconocí direcciones. Escríbelas así: 123 Main St, Miami, FL 33101');
+};
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let cb = 0, lastOsm = 0;
+async function census(q) {
+  const name = `censo${++cb}`; let data; window[name] = d => { data = d; };
+  try { await loadScript(`https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?benchmark=Public_AR_Current&format=jsonp&callback=${name}&address=${encodeURIComponent(q)}`, 12000); }
+  catch { return null; } finally { setTimeout(() => { window[name] = () => {}; }); }
+  const m = data?.result?.addressMatches?.[0];
+  return m && { lat: m.coordinates.y, lng: m.coordinates.x, matched: m.matchedAddress };
+}
+async function getJson(url, ms = 12000) { const r = await fetch(url, { signal: AbortSignal.timeout(ms) }); if (!r.ok) throw Error(r.status); return r.json(); }
+async function osm(q) {
+  await wait(Math.max(0, lastOsm + 1100 - Date.now())); lastOsm = Date.now();
+  const [m] = await getJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&q=${encodeURIComponent(q)}`);
+  return m && { lat: +m.lat, lng: +m.lon, matched: m.display_name, house: m.address?.house_number || '' };
+}
+// null = no existe; lanza error si no hay conexión.
+async function geocode(address) {
+  const q = completeAddress(address, st.zone.trim());
+  let g = await census(q), house = g?.matched.match(/^\S+/)?.[0];
+  if (!g) { g = await osm(q); house = g?.house; }
+  if (!g) return null;
+  const num = q.match(/^\s*(\S+)/)?.[1], zip = q.replace(/^\s*\d+/, '').match(/\b\d{5}\b/)?.[0];
+  return { lat: g.lat, lng: g.lng, matched: g.matched, approx: house?.toLowerCase() !== num?.toLowerCase() || !!(zip && !g.matched.includes(zip)) };
+}
+const here = () => new Promise(ok => {
+  if (!navigator.geolocation) return ok(null);
+  navigator.geolocation.getCurrentPosition(p => ok({ lat: p.coords.latitude, lng: p.coords.longitude }), () => ok(null), { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+});
+async function matrix(pts) {
+  if (pts.length <= 100) try {
+    const j = await getJson(`https://router.project-osrm.org/table/v1/driving/${pts.map(p => `${p.lng.toFixed(5)},${p.lat.toFixed(5)}`).join(';')}?annotations=duration`, 20000);
+    if (j.code === 'Ok' && j.durations.every(r => r.every(v => v !== null))) return { m: j.durations, real: true };
+  } catch {}
+  return { m: pts.map(a => pts.map(b => haversine(a, b))), real: false };
+}
+
+$('route').onclick = async () => {
+  if (busy) return; setBusy(true);
+  try {
+    say('Buscando tu punto de salida…');
+    let origin;
+    if (st.start.trim()) { origin = await geocode(st.start); if (!origin) { say('No encontré la dirección de salida. Corrígela en Ajustes.'); return; } }
+    else origin = await here();
+    const todo = pending(); let offline = false;
+    for (let i = 0; i < todo.length; i++) {
+      const s = todo[i]; if (s.lat != null) continue;
+      say(`Ubicando dirección ${i + 1} de ${todo.length}…`);
+      delete s.error;
+      try { const g = await geocode(s.address); if (g) Object.assign(s, g); else s.error = 'No la encontré. Corrígela o agrega ciudad y código postal.'; }
+      catch { s.error = 'No se pudo buscar. Revisa tu conexión e inténtalo otra vez.'; offline = true; }
+    }
+    const bad = todo.filter(s => s.lat == null);
+    if (bad.length) { st.ordered = false; say(offline ? 'Falló la conexión al buscar direcciones. Inténtalo otra vez.' : `Corrige ${bad.length} ${bad.length === 1 ? 'dirección' : 'direcciones'} para crear la ruta.`); return; }
+    say('Calculando el mejor orden…');
+    const pts = origin ? [origin, ...todo] : todo;
+    let { m, real } = await matrix(pts);
+    // Sin punto de salida: nodo ficticio con costo cero, así cualquier parada puede ser la primera.
+    if (!origin) m = [Array(todo.length + 1).fill(0), ...m.map(r => [0, ...r])];
+    await wait(30);
+    const order = optimize(m).slice(1).map(i => todo[i - 1]);
+    let secs = 0; const idx = [0, ...order.map(s => todo.indexOf(s) + 1)];
+    for (let i = 1; i < idx.length; i++) secs += m[idx[i - 1]][idx[i]];
+    st.stops = [...st.stops.filter(s => s.done), ...order]; st.ordered = true; st.origin = origin || null;
+    const doubt = order.filter(s => s.approx).length;
+    say([real ? `Ruta lista: unos ${Math.max(1, Math.round(secs / 60))} minutos manejando, sin tráfico ni entregas.` : 'Ruta lista, ordenada por distancia en línea recta porque no pude consultar las calles.',
+      !origin && 'No tuve tu ubicación, así que elegí la primera parada. Puedes escribir la salida en Ajustes.',
+      doubt && `Revisa ${doubt} ${doubt === 1 ? 'ubicación dudosa' : 'ubicaciones dudosas'}.`].filter(Boolean).join(' '));
+  } catch { say('No pude crear la ruta. Revisa tu conexión e inténtalo otra vez.'); }
+  finally { setBusy(false); render(); }
+};
+$('clear').onclick = () => { if (confirm('¿Borrar todas las paradas?')) { st.stops = []; st.ordered = false; say(''); render(); } };
+for (const k of ['nav', 'zone', 'start']) { $(k).value = st[k]; $(k).onchange = () => {
+  st[k] = $(k).value;
+  if (k === 'zone') { for (const s of pending()) for (const f of ['lat', 'lng', 'matched', 'approx', 'error']) delete s[f]; st.ordered = false; }
+  render();
+}; }
+render();
