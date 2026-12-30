@@ -37,8 +37,8 @@ ol{list-style:none;margin:0 0 14px;padding:0;display:grid;gap:8px}li{display:gri
 li button{min-height:48px;padding:0;font-size:22px}.warn{color:var(--warn);background:var(--warnbg);border-radius:12px;padding:8px 12px;font-size:15px}
 details{margin-top:4px}summary{min-height:44px;padding:10px 0;font-weight:700;cursor:pointer;color:var(--soft)}
 #mapBox{margin-bottom:16px;display:grid;gap:10px}#map{height:52vh;min-height:300px;border-radius:24px;border:1px solid var(--line);background:var(--card);z-index:0}
-.leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.95) contrast(.9) saturate(.7)}
-#mapBox.full{position:fixed;inset:0;z-index:10;margin:0;padding:env(safe-area-inset-top) 0 calc(10px + env(safe-area-inset-bottom));background:var(--bg);grid-template-rows:1fr auto}#mapBox.full #map{height:auto;border-radius:0;border:0}#mapBox.full button#mapSize{width:calc(100% - 32px);margin:0 16px}
+#map.dark .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.95) contrast(.9) saturate(.7)}
+#mapBox.full button#mapView{width:calc(100% - 32px);margin:0 16px}#mapBox.full{position:fixed;inset:0;z-index:10;margin:0;padding:env(safe-area-inset-top) 0 calc(10px + env(safe-area-inset-bottom));background:var(--bg);grid-template-rows:1fr auto auto}#mapBox.full #map{height:auto;border-radius:0;border:0}#mapBox.full button#mapSize{width:calc(100% - 32px);margin:0 16px}
 .pin{display:grid;place-items:center}.pin span{display:grid;place-items:center;min-width:30px;height:30px;border-radius:15px;background:#1d6fa5;color:#fff;border:2px solid #fff;box-shadow:0 1px 6px #000a;font:800 14px/1 ui-rounded,-apple-system,system-ui,sans-serif}
 .pin.current span{background:var(--go);color:var(--on);min-width:42px;height:42px;border-radius:21px;font-size:19px;box-shadow:0 0 0 6px #2ee6a655}.pin.done span{background:#5b6678}
 .me{border-radius:50%;background:#0a84ff;border:3px solid #fff;box-shadow:0 0 0 2px #0a84ff}
@@ -51,7 +51,7 @@ details{margin-top:4px}summary{min-height:44px;padding:10px 0;font-weight:700;cu
 </header>
 <section class="next" id="next" hidden></section>
 <button id="undo" hidden style="margin-bottom:16px"></button>
-<section id="mapBox" hidden><div id="map" role="region" aria-label="Mapa de todas las paradas"></div><p id="mapMsg" class="warn" hidden>No pude cargar el mapa. Revisa tu conexión.</p><button id="mapSize">Ver mapa en pantalla completa</button></section>
+<section id="mapBox" hidden><div id="map" role="region" aria-label="Mapa de todas las paradas"></div><p id="mapMsg" class="warn" hidden>No pude cargar el mapa. Revisa tu conexión.</p><button id="mapView">Ver mapa de calles</button><button id="mapSize">Ver mapa en pantalla completa</button></section>
 <section class="stack">
   <div><input type="file" id="photos" accept="image/*" multiple><label class="btn go" for="photos" id="photosLabel">Agregar capturas de Flex</label></div>
   <details><summary>Pegar o escribir direcciones</summary><div class="stack"><label for="paste">Una dirección por línea</label><textarea id="paste" rows="5"></textarea><button id="addText">Agregar direcciones</button></div></details>
@@ -59,7 +59,7 @@ details{margin-top:4px}summary{min-height:44px;padding:10px 0;font-weight:700;cu
 <p id="status" role="status"></p>
 <section id="listBox" hidden>
   <p class="warn" id="missing" hidden></p>
-  <div class="stack"><button class="go" id="route">Crear la ruta</button><button id="optimize">Reordenar para ahorrar distancia</button><div id="legs" class="stack"></div></div>
+  <div class="stack"><button class="go" id="route">Crear la ruta</button><button id="optimize">Reordenar para ahorrar distancia</button></div>
   <h2 id="count"></h2><p class="soft">Compara cada dirección con tu captura antes de salir. Puedes tocarla para corregirla.</p>
   <ol id="list"></ol>
   <button id="clear">Borrar todas las paradas</button>
@@ -67,7 +67,6 @@ details{margin-top:4px}summary{min-height:44px;padding:10px 0;font-weight:700;cu
 <h2>Ajustes</h2>
 <section class="stack">
   <div><label for="nav">Navegar con</label><select id="nav"><option value="google">Google Maps</option><option value="waze">Waze</option><option value="apple">Apple Maps</option></select></div>
-  <div><label for="start">Salir desde (opcional)</label><input id="start" placeholder="Mi ubicación actual" autocomplete="off"></div>
 </section>
-<p class="soft">Las capturas se leen en tu teléfono. Para ubicar las paradas, las direcciones se envían al Censo de EE. UU. y a OpenStreetMap, y las coordenadas a OSRM. El mapa se descarga de OpenStreetMap.</p>
-</main><script type="module" src="app.js?v=6"></script></body></html>
+<p class="soft">Las capturas se leen en tu teléfono. Para ubicar las paradas, las direcciones se envían al Censo de EE. UU. y a OpenStreetMap, y las coordenadas a OSRM. El mapa se descarga de Esri (satélite) o de OpenStreetMap (calles).</p>
+</main><script type="module" src="app.js?v=8"></script></body></html>

@@ -1,9 +1,8 @@
-import { parseAddresses, mergeDuplicates, completeAddress, hasPlace, hasZip, sameStreet, isNear, nearest, median, optimize, haversine, stopLink, legLink, LEG, parseFlex, mergeFlex, byNumber, missingNumbers, ranges } from './logic.js?v=5';
+import { parseAddresses, mergeDuplicates, completeAddress, hasPlace, hasZip, sameStreet, isNear, nearest, median, optimize, haversine, stopLink, legLink, LEG, parseFlex, mergeFlex, byNumber, missingNumbers, ranges } from './logic.js?v=8';
 const $ = id => document.getElementById(id);
 const KEY = 'mi-ruta';
-let st = { stops: [], ordered: false, nav: 'google', start: '', mode: 'flex', skipped: [] }, busy = false;
+let st = { stops: [], ordered: false, nav: 'google', mode: 'flex', skipped: [] }, busy = false;
 try { st = { ...st, ...JSON.parse(localStorage.getItem(KEY)) }; } catch {}
-delete st.zone;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch {} };
 const say = t => { $('status').textContent = t; };
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -55,7 +54,7 @@ function render() {
     if (s.approx) n.append(el('p', { className: 'warn', textContent: 'Ubicación dudosa. Verifica la dirección en la app de Flex.' }));
     const one = [el('a', { className: st.nav === 'waze' ? 'btn go' : 'btn', href: stopLink(st.nav, s, departure()), target: '_blank', rel: 'noopener', textContent: st.nav === 'waze' ? 'Ir con Waze' : `Ir solo a la parada ${number(s)}` }),
       el('button', { textContent: 'Entregado, siguiente', onclick: () => { s.done = true; say(left.length === 1 ? 'Terminaste todas las paradas.' : ''); render(); } })];
-    n.append(el('div', { className: 'stack' }, ...(st.nav === 'waze' ? one : [...groupActions(), el('details', {}, el('summary', { textContent: 'Una parada a la vez' }), el('div', { className: 'stack' }, ...one))])));
+    n.append(el('div', { className: 'stack' }, ...(st.nav === 'waze' ? [...one, el('p', { className: 'soft', textContent: 'Waze recibe una parada a la vez. Al terminar cada una, vuelve aquí y toca «Entregado, siguiente».' })] : [...groupActions(), el('details', {}, el('summary', { textContent: 'Una parada a la vez' }), el('div', { className: 'stack' }, ...one))])));
   }
   $('listBox').hidden = !st.stops.length;
   const gaps = missingNumbers(st.stops, st.skipped), total = st.stops.length, delivered = total - left.length;
@@ -84,8 +83,6 @@ function render() {
   $('route').textContent = st.ordered && st.mode === 'flex' ? 'Actualizar la ruta' : st.ordered ? 'Volver al orden de Flex' : 'Crear la ruta';
   $('route').hidden = $('optimize').hidden = !left.length;
   $('route').classList.toggle('go', !st.ordered);
-  const legs = $('legs'); legs.replaceChildren();
-  if (ready && st.nav === 'waze') legs.append(el('p', { className: 'soft', textContent: 'Waze recibe una parada a la vez. Al terminar cada una, vuelve aquí y toca «Entregado, siguiente».' }));
   drawMap();
 }
 
@@ -97,7 +94,7 @@ function loadMap() {
     document.head.append(el('link', { rel: 'stylesheet', href: LEAFLET + '.css' }));
     if (!window.L) await loadScript(LEAFLET + '.js', 20000);
     map = L.map('map', { zoomControl: false }).setView([25.77, -80.2], 10);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+    base = L.layerGroup().addTo(map); showBase();
     line = L.layerGroup().addTo(map); pins = L.layerGroup().addTo(map);
     navigator.geolocation?.watchPosition(p => {
       const at = [p.coords.latitude, p.coords.longitude];
@@ -141,6 +138,21 @@ async function drawMap() {
     if (j.code === 'Ok') put(j.routes[0].geometry.coordinates.map(([x, y]) => [y, x]));
   } catch {}
 }
+// Satélite con nombres de calles por defecto; el otro modo es el mapa de calles oscuro.
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+let base;
+function showBase() {
+  const sat = st.view !== 'streets';
+  $('mapView').textContent = sat ? 'Ver mapa de calles' : 'Ver satélite';
+  $('map').classList.toggle('dark', !sat);
+  if (!base) return;
+  base.clearLayers();
+  const tiles = (url, attribution) => L.tileLayer(url, { maxZoom: 19, attribution }).addTo(base);
+  if (!sat) return tiles('https://tile.openstreetmap.org/{z}/{x}/{y}.png', '© OpenStreetMap');
+  tiles(ESRI + 'World_Imagery/MapServer/tile/{z}/{y}/{x}', 'Imágenes © Esri, Maxar, Earthstar Geographics');
+  for (const name of ['World_Transportation', 'World_Boundaries_and_Places']) tiles(`${ESRI}Reference/${name}/MapServer/tile/{z}/{y}/{x}`);
+}
+$('mapView').onclick = () => { st.view = st.view === 'streets' ? 'satellite' : 'streets'; save(); showBase(); };
 function fitMap() { map.fitBounds(L.latLngBounds(st.stops.filter(s => s.lat != null).map(s => [s.lat, s.lng])), { padding: [30, 30], maxZoom: 16, animate: false }); }
 function fullMap(on) {
   $('mapBox').classList.toggle('full', on); document.body.style.overflow = on ? 'hidden' : '';
@@ -296,7 +308,8 @@ async function census(q) {
 }
 async function getJson(url, ms = 12000) { const r = await fetch(url, { signal: AbortSignal.timeout(ms) }); if (!r.ok) throw Error(r.status); return r.json(); }
 async function osmGet(path) {
-  await wait(Math.max(0, lastOsm + 1100 - Date.now())); lastOsm = Date.now();
+  // Una consulta por segundo como máximo: cada llamada reserva su turno.
+  lastOsm = Math.max(Date.now(), lastOsm + 1100); await wait(lastOsm - Date.now());
   return getJson(`https://nominatim.openstreetmap.org/${path}&format=jsonv2&addressdetails=1&accept-language=en`);
 }
 // Con 'refs' solo se buscan resultados dentro del área alrededor de tu zona.
@@ -313,7 +326,7 @@ function homeOf(m) {
   const a = m?.address || {}, state = a['ISO3166-2-lvl4']?.split('-')[1], city = a.city || a.town || a.village || a.municipality || a.suburb || a.county;
   return state && city ? { city, state } : null;
 }
-/* ctx: home = ciudad y estado por defecto, refs = puntos conocidos (GPS, zona, salida), cities = ciudades ya vistas en esta ruta.
+/* ctx: home = ciudad y estado por defecto, refs = puntos conocidos (GPS), cities = ciudades ya vistas en esta ruta.
    Devuelve la ubicación o { error }; nunca acepta un resultado fuera de la zona. Lanza error si no hay conexión. */
 async function locate(address, ctx) {
   const known = hasPlace(address), street = address.split(',')[0].replace(/(\D)\s+\d{5}(-\d{4})?$/, '$1'), zip = hasZip(address) && address.match(/\b\d{5}(?=(?:-\d{4})?\s*$)/)?.[0];
@@ -356,17 +369,9 @@ async function createRoute(mode) {
   if (busy) return; setBusy(true);
   try {
     say('Buscando tu ubicación…');
-    const startText = st.start.trim(), gps = await here();
-    if (!gps && !startText) { say('Activa la ubicación para crear la ruta: en Ajustes del iPhone, Privacidad y seguridad, Localización, permítela para Safari. Luego vuelve a tocar el botón.'); return; }
-    let origin = gps, home = gps ? homeOf(await osmGet(`reverse?zoom=12&lat=${gps.lat.toFixed(3)}&lon=${gps.lng.toFixed(3)}`)) : null;
-    const refs = gps ? [gps] : [];
-    if (startText) {
-      const g = await locate(startText, { home, refs: [], cities: new Set() });
-      if (g.error) { say('No encontré la dirección de salida. Corrígela en Ajustes.'); return; }
-      origin = g; const c = g.matched.split(', ');
-      if (!gps && c.length === 4) home = { city: c[1], state: c[2] };
-      refs.push(g);
-    }
+    const gps = await here();
+    if (!gps) { say('Activa la ubicación para crear la ruta: en Ajustes del iPhone, Privacidad y seguridad, Localización, permítela para Safari. Luego vuelve a tocar el botón.'); return; }
+    const home = homeOf(await osmGet(`reverse?zoom=12&lat=${gps.lat.toFixed(3)}&lon=${gps.lng.toFixed(3)}`)), refs = [gps];
     const todo = pending(); let offline = false;
     // Descartar ubicaciones guardadas por una versión anterior o que quedaron fuera de la zona.
     for (const s of todo) if (s.lat != null && (s.gv !== 4 || !isNear(s, refs))) for (const k of ['lat', 'lng', 'matched', 'approx']) delete s[k];
@@ -380,17 +385,24 @@ async function createRoute(mode) {
     const rank = s => hasZip(s.address) ? 0 : hasPlace(s.address) ? 1 : 2;
     const queue = todo.filter(s => s.lat == null).sort((a, b) => rank(a) - rank(b));
     learn();
-    for (let i = 0; i < queue.length; i++) {
-      const s = queue[i];
-      say(`Ubicando dirección ${i + 1} de ${queue.length}…`);
+    let ready = 0;
+    const progress = () => say(`Ubicando direcciones: ${ready} de ${queue.length}…`);
+    const find = async s => {
       delete s.error;
-      try { const g = await locate(s.address, ctx); Object.assign(s, g, { gv: 4 }); learn(); }
+      try { Object.assign(s, await locate(s.address, ctx), { gv: 4 }); }
       catch { s.error = 'No se pudo buscar. Revisa tu conexión e inténtalo otra vez.'; offline = true; }
+      ready++; progress();
+    };
+    if (queue.length) progress();
+    // Varias a la vez, pero cada grupo termina antes del siguiente para aprender las ciudades.
+    for (const level of [0, 1, 2]) {
+      const group = queue.filter(s => rank(s) === level);
+      for (let i = 0; i < group.length; i += 5) { await Promise.all(group.slice(i, i + 5).map(find)); learn(); }
     }
     const bad = todo.filter(s => s.lat == null), doubt = todo.filter(s => s.approx).length;
     const review = doubt && `Revisa ${doubt} ${doubt === 1 ? 'ubicación dudosa' : 'ubicaciones dudosas'}.`;
     if (offline) { st.ordered = false; say('Falló la conexión al buscar direcciones. Inténtalo otra vez.'); return; }
-    st.origin = origin || null; st.opened = ''; st.undo = [];
+    st.origin = gps; st.opened = ''; st.undo = [];
     if (mode === 'flex') {
       st.stops = byNumber(st.stops); st.mode = 'flex'; st.ordered = true;
       say(['Ruta lista en el orden de Flex.', bad.length && `No ubiqué ${bad.length === 1 ? 'la parada' : 'las paradas'} ${bad.map(number).join(', ')}: corrígelas en la lista.`, review].filter(Boolean).join(' '));
@@ -398,7 +410,7 @@ async function createRoute(mode) {
     }
     if (bad.length) { st.ordered = false; say(`Corrige ${bad.length} ${bad.length === 1 ? 'dirección' : 'direcciones'} para reordenar la ruta.`); return; }
     say('Calculando el mejor orden…');
-    const { m, real } = await matrix([origin, ...todo]);
+    const { m, real } = await matrix([gps, ...todo]);
     await wait(30);
     const idx = optimize(m), order = idx.slice(1).map(i => todo[i - 1]);
     let secs = 0; for (let i = 1; i < idx.length; i++) secs += m[idx[i - 1]][idx[i]];
@@ -415,5 +427,6 @@ $('undo').onclick = () => {
 $('route').onclick = () => createRoute('flex');
 $('optimize').onclick = () => createRoute('distance');
 $('clear').onclick = () => { if (confirm('¿Borrar todas las paradas?')) { st.stops = []; st.skipped = []; st.opened = ''; st.undo = []; st.mode = 'flex'; st.ordered = false; say(''); render(); } };
-for (const k of ['nav', 'start']) { $(k).value = st[k]; $(k).onchange = () => { st[k] = $(k).value; render(); }; }
+showBase();
+$('nav').value = st.nav; $('nav').onchange = () => { st.nav = $('nav').value; render(); };
 render();
