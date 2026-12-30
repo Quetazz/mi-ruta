@@ -10,6 +10,7 @@ const appName = { google: 'Google Maps', waze: 'Waze', apple: 'Apple Maps' };
 // En iPhone la navegación debe salir de donde estás. En computadora, los mapas no trazan la ruta sin una salida.
 const isPhone = /iPhone|iPad|iPod/.test(navigator.userAgent);
 const departure = () => isPhone ? null : st.stops.filter(s => s.done && s.lat != null).at(-1) || st.origin || null;
+const number = s => st.stops.indexOf(s) + 1;
 const pending = () => st.stops.filter(s => !s.done);
 
 function render() {
@@ -18,7 +19,7 @@ function render() {
   n.hidden = !ready; n.replaceChildren();
   if (ready) {
     const s = left[0];
-    n.append(el('div', { className: 'soft', textContent: `Próxima parada (${st.stops.length - left.length + 1} de ${st.stops.length})` }),
+    n.append(el('div', { className: 'soft', textContent: `Próxima parada (${number(s)} de ${st.stops.length})` }),
       el('strong', { textContent: s.address }));
     if (s.unit) n.append(el('p', { textContent: s.unit }));
     if (s.approx) n.append(el('p', { className: 'warn', textContent: 'Ubicación dudosa. Verifica la dirección en la app de Flex.' }));
@@ -52,9 +53,68 @@ function render() {
     const g = left.slice(i, i + LEG);
     let from = isPhone ? null : i ? left[i - 1] : departure(), to = g;
     if (!isPhone && !from) { from = g[0]; to = g.slice(1); }
-    legs.append(el('a', { className: 'btn', href: legLink(st.nav, to, from), target: '_blank', rel: 'noopener', textContent: `Abrir paradas ${i + 1} a ${i + g.length} en ${appName[st.nav]}` }));
+    legs.append(el('a', { className: 'btn', href: legLink(st.nav, to, from), target: '_blank', rel: 'noopener', textContent: `Abrir paradas ${number(g[0])} a ${number(g.at(-1))} en ${appName[st.nav]}` }));
   }
+  drawMap();
 }
+
+// Mapa propio: todas las paradas numeradas a la vez, en el orden de la ruta.
+const LEAFLET = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet';
+let map, mapLoad, pins, line, me, fitted = '', lineKey = '', drawing = 0;
+function loadMap() {
+  return mapLoad ||= (async () => {
+    document.head.append(el('link', { rel: 'stylesheet', href: LEAFLET + '.css' }));
+    if (!window.L) await loadScript(LEAFLET + '.js', 20000);
+    map = L.map('map', { zoomControl: false }).setView([25.77, -80.2], 10);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+    line = L.layerGroup().addTo(map); pins = L.layerGroup().addTo(map);
+    navigator.geolocation?.watchPosition(p => {
+      const at = [p.coords.latitude, p.coords.longitude];
+      if (me) me.setLatLng(at);
+      else me = L.marker(at, { icon: L.divIcon({ className: 'me', iconSize: [18, 18] }), interactive: false, zIndexOffset: 2000 }).addTo(map);
+    }, () => {}, { enableHighAccuracy: true, maximumAge: 10000 });
+  })().catch(e => { mapLoad = null; throw e; });
+}
+async function drawMap() {
+  const shown = st.ordered ? st.stops.filter(s => s.lat != null) : [], turn = ++drawing;
+  $('mapBox').hidden = !shown.length;
+  if (!shown.length) { fullMap(false); return; }
+  try { await loadMap(); $('mapMsg').hidden = true; } catch { $('mapMsg').hidden = false; return; }
+  if (turn !== drawing) return;
+  map.invalidateSize(); pins.clearLayers();
+  const next = pending()[0];
+  for (const s of shown) {
+    const kind = s.done ? 'done' : s === next ? 'current' : '';
+    const m = L.marker([s.lat, s.lng], { title: `Parada ${number(s)}: ${s.address}`, zIndexOffset: s === next ? 1000 : s.done ? -1000 : 0,
+      icon: L.divIcon({ className: `pin ${kind}`, iconSize: [44, 44], html: `<span>${number(s)}</span>` }) });
+    m.bindPopup(() => {
+      const box = el('div', {}, el('b', { textContent: `Parada ${number(s)}${s.done ? ' (entregada)' : ''}` }), el('div', { textContent: s.address }));
+      if (s.unit) box.append(el('div', { textContent: s.unit }));
+      if (s.approx) box.append(el('div', { className: 'warn', textContent: 'Ubicación dudosa' }));
+      if (!s.done) box.append(el('a', { className: 'btn go', href: stopLink(st.nav, s, departure()), target: '_blank', rel: 'noopener', textContent: `Ir con ${appName[st.nav]}` }));
+      box.append(el('button', { textContent: s.done ? 'Volver a pendiente' : 'Entregado', onclick: () => { map.closePopup(); s.done = !s.done; render(); } }));
+      return box;
+    });
+    pins.addLayer(m);
+  }
+  const key = shown.map(s => `${s.lng.toFixed(5)},${s.lat.toFixed(5)}`).join(';');
+  if (fitted !== key) { fitted = key; fitMap(); }
+  if (lineKey === key) return;
+  lineKey = key; line.clearLayers();
+  if (shown.length < 2) return;
+  const put = (pts, dash) => { if (lineKey === key) { line.clearLayers(); L.polyline(pts, { color: '#1f3f8f', weight: 4, opacity: .65, dashArray: dash, interactive: false }).addTo(line); } };
+  put(shown.map(s => [s.lat, s.lng]), '6 8'); // Recta provisional hasta tener las calles.
+  try {
+    const j = await getJson(`https://router.project-osrm.org/route/v1/driving/${key}?overview=full&geometries=geojson`, 20000);
+    if (j.code === 'Ok') put(j.routes[0].geometry.coordinates.map(([x, y]) => [y, x]));
+  } catch {}
+}
+function fitMap() { map.fitBounds(L.latLngBounds(st.stops.filter(s => s.lat != null).map(s => [s.lat, s.lng])), { padding: [30, 30], maxZoom: 16, animate: false }); }
+function fullMap(on) {
+  $('mapBox').classList.toggle('full', on); document.body.style.overflow = on ? 'hidden' : '';
+  $('mapSize').textContent = on ? 'Cerrar mapa' : 'Ver mapa en pantalla completa';
+}
+$('mapSize').onclick = () => { fullMap(!$('mapBox').classList.contains('full')); if (map) { map.invalidateSize(); fitMap(); } };
 
 function add(text) {
   const before = st.stops.length, found = parseAddresses(text);

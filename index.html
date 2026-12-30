@@ -28,9 +28,16 @@ ol{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:36px
 .num{font-weight:700;padding-top:12px;font-variant-numeric:tabular-nums}.done .num,.done input{color:var(--soft);text-decoration:line-through}
 li button{min-height:48px;padding:0;font-size:22px}.warn{color:var(--warn);background:var(--warnbg);border-radius:8px;padding:6px 10px;font-size:15px}
 details{margin-top:12px}summary{min-height:44px;padding:10px 0;font-weight:600;cursor:pointer}
+#mapBox{margin-bottom:20px;display:grid;gap:10px}#map{height:55vh;min-height:300px;border-radius:14px;border:1px solid var(--line);background:var(--card);z-index:0}
+#mapBox.full{position:fixed;inset:0;z-index:10;margin:0;padding:env(safe-area-inset-top) 0 calc(10px + env(safe-area-inset-bottom));background:var(--bg);grid-template-rows:1fr auto}#mapBox.full #map{height:auto;border-radius:0;border:0}#mapBox.full button#mapSize{width:calc(100% - 32px);margin:0 16px}
+.pin{display:grid;place-items:center}.pin span{display:grid;place-items:center;min-width:30px;height:30px;border-radius:15px;background:#1f3f8f;color:#fff;border:2px solid #fff;box-shadow:0 1px 4px #0008;font:700 14px/1 -apple-system,system-ui,sans-serif}
+.pin.current span{background:#0b6b43;min-width:40px;height:40px;border-radius:20px;font-size:18px}.pin.done span{background:#8b918d}
+.me{border-radius:50%;background:#0a84ff;border:3px solid #fff;box-shadow:0 0 0 2px #0a84ff}
+.leaflet-popup-content{font:16px/1.35 -apple-system,system-ui,sans-serif;width:230px!important}.leaflet-popup-content .btn,.leaflet-popup-content button{margin-top:8px;min-height:46px;font-size:16px}.leaflet-popup-content a.btn.go{color:var(--on)}.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:var(--card)!important;color:var(--ink)!important}
 </style></head><body><main>
 <h1>Mi Ruta</h1>
 <section class="next" id="next" hidden></section>
+<section id="mapBox" hidden><div id="map" role="region" aria-label="Mapa de todas las paradas"></div><p id="mapMsg" class="warn" hidden>No pude cargar el mapa. Revisa tu conexión.</p><button id="mapSize">Ver mapa en pantalla completa</button></section>
 <section class="stack">
   <div><input type="file" id="photos" accept="image/*" multiple><label class="btn go" for="photos" id="photosLabel">Agregar fotos de las direcciones</label></div>
   <details><summary>Pegar o escribir direcciones</summary><div class="stack"><label for="paste">Una dirección por línea</label><textarea id="paste" rows="5"></textarea><button id="addText">Agregar direcciones</button></div></details>
@@ -47,5 +54,5 @@ details{margin-top:12px}summary{min-height:44px;padding:10px 0;font-weight:600;c
   <div><label for="zone">Tu zona, si la foto no trae ciudad</label><input id="zone" placeholder="Miami, FL 33101" autocomplete="off"></div>
   <div><label for="start">Salir desde</label><input id="start" placeholder="Mi ubicación actual" autocomplete="off"></div>
 </section>
-<p class="soft">Las fotos se leen en tu teléfono. Para ubicar y ordenar las paradas, las direcciones se envían al Censo de EE. UU. y a OpenStreetMap, y las coordenadas y tu punto de salida a OSRM.</p>
-</main><script type="module" src="app.js"></script></body></html>
+<p class="soft">Las fotos se leen en tu teléfono. Para ubicar y ordenar las paradas, las direcciones se envían al Censo de EE. UU. y a OpenStreetMap, y las coordenadas y tu punto de salida a OSRM. El mapa se descarga de OpenStreetMap.</p>
+</main><script type="module" src="app.js?v=2"></script></body></html>
