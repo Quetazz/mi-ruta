@@ -16,9 +16,35 @@ const tags = s => [s.retry && 'Reintentar', s.due && `Antes de las ${s.due}`].fi
 const chips = s => el('div', { className: 'chips' }, ...tags(s).map(t => el('span', { className: t === 'Reintentar' ? 'chip retry' : 'chip', textContent: t })));
 const pending = () => st.stops.filter(s => !s.done);
 
+// Grupos de 10 para Google o Apple Maps. Un toque cierra el grupo actual y abre el siguiente.
+function groupLink(group) {
+  let from = departure(), to = group;
+  if (!isPhone && !from) { from = group[0]; to = group.slice(1); }
+  return to.length ? legLink(st.nav, to, from) : stopLink(st.nav, group[0], from);
+}
+function groupActions() {
+  const groups = [];
+  for (let i = 0; i < st.stops.length; i += LEG) groups.push(st.stops.slice(i, i + LEG).filter(s => !s.done));
+  const [now, next] = groups.filter(g => g.length);
+  const span = g => g.length > 1 ? `${number(g[0])} a ${number(g.at(-1))}` : `${number(g[0])}`;
+  const id = now.map(number).join(), open = st.opened === id;
+  const link = (cls, text, group, onclick) => el('a', { className: cls, href: groupLink(group), target: '_blank', rel: 'noopener', textContent: text, onclick });
+  // El cambio de pantalla espera para no interrumpir la apertura del mapa.
+  const later = change => () => setTimeout(() => { change(); render(); });
+  const finish = () => { st.undo = now.map(number); for (const s of now) s.done = true; st.opened = next ? next.map(number).join() : ''; say(next ? '' : 'Terminaste todas las paradas.'); };
+  if (!open) return [link('btn go big', `Abrir paradas ${span(now)} en ${appName[st.nav]}`, now, later(() => { st.opened = id; }))];
+  const main = next
+    ? link('btn go big', `Terminé la ${number(now.at(-1))}, abrir ${span(next)}`, next, later(finish))
+    : el('button', { className: 'go big', textContent: `Terminé la ${number(now.at(-1))}: ruta completa`, onclick: () => { finish(); render(); } });
+  return [main, link('btn', `Volver a abrir ${span(now)}`, now)];
+}
+
 function render() {
   save();
   const left = pending(), n = $('next'), ready = st.ordered && left.length;
+  const undo = st.stops.filter(s => s.done && st.undo?.includes(number(s)));
+  $('undo').hidden = !undo.length;
+  $('undo').textContent = undo.length ? `Deshacer: volver a marcar pendientes ${undo.length} paradas` : '';
   n.hidden = !ready; n.replaceChildren();
   if (ready) {
     const s = left[0];
@@ -27,9 +53,9 @@ function render() {
       el('strong', { textContent: s.address }));
     if (s.unit) n.append(el('p', { textContent: s.unit }));
     if (s.approx) n.append(el('p', { className: 'warn', textContent: 'Ubicación dudosa. Verifica la dirección en la app de Flex.' }));
-    n.append(el('div', { className: 'stack' },
-      el('a', { className: 'btn go', href: stopLink(st.nav, s, departure()), target: '_blank', rel: 'noopener', textContent: `Ir con ${appName[st.nav]}` }),
-      el('button', { textContent: 'Entregado, siguiente', onclick: () => { s.done = true; say(left.length === 1 ? 'Terminaste todas las paradas.' : ''); render(); } })));
+    const one = [el('a', { className: st.nav === 'waze' ? 'btn go' : 'btn', href: stopLink(st.nav, s, departure()), target: '_blank', rel: 'noopener', textContent: st.nav === 'waze' ? 'Ir con Waze' : `Ir solo a la parada ${number(s)}` }),
+      el('button', { textContent: 'Entregado, siguiente', onclick: () => { s.done = true; say(left.length === 1 ? 'Terminaste todas las paradas.' : ''); render(); } })];
+    n.append(el('div', { className: 'stack' }, ...(st.nav === 'waze' ? one : [...groupActions(), el('details', {}, el('summary', { textContent: 'Una parada a la vez' }), el('div', { className: 'stack' }, ...one))])));
   }
   $('listBox').hidden = !st.stops.length;
   const gaps = missingNumbers(st.stops, st.skipped), total = st.stops.length, delivered = total - left.length;
@@ -60,12 +86,6 @@ function render() {
   $('route').classList.toggle('go', !st.ordered);
   const legs = $('legs'); legs.replaceChildren();
   if (ready && st.nav === 'waze') legs.append(el('p', { className: 'soft', textContent: 'Waze recibe una parada a la vez. Al terminar cada una, vuelve aquí y toca «Entregado, siguiente».' }));
-  else if (ready && left.length > 1) for (let i = 0; i < left.length; i += LEG) {
-    const g = left.slice(i, i + LEG);
-    let from = isPhone ? null : i ? left[i - 1] : departure(), to = g;
-    if (!isPhone && !from) { from = g[0]; to = g.slice(1); }
-    legs.append(el('a', { className: 'btn', href: legLink(st.nav, to, from), target: '_blank', rel: 'noopener', textContent: `Abrir paradas ${number(g[0])} a ${number(g.at(-1))} en ${appName[st.nav]}` }));
-  }
   drawMap();
 }
 
@@ -370,7 +390,7 @@ async function createRoute(mode) {
     const bad = todo.filter(s => s.lat == null), doubt = todo.filter(s => s.approx).length;
     const review = doubt && `Revisa ${doubt} ${doubt === 1 ? 'ubicación dudosa' : 'ubicaciones dudosas'}.`;
     if (offline) { st.ordered = false; say('Falló la conexión al buscar direcciones. Inténtalo otra vez.'); return; }
-    st.origin = origin || null;
+    st.origin = origin || null; st.opened = ''; st.undo = [];
     if (mode === 'flex') {
       st.stops = byNumber(st.stops); st.mode = 'flex'; st.ordered = true;
       say(['Ruta lista en el orden de Flex.', bad.length && `No ubiqué ${bad.length === 1 ? 'la parada' : 'las paradas'} ${bad.map(number).join(', ')}: corrígelas en la lista.`, review].filter(Boolean).join(' '));
@@ -388,8 +408,12 @@ async function createRoute(mode) {
   } catch (err) { console.error(err); say('No pude crear la ruta. Revisa tu conexión e inténtalo otra vez.'); }
   finally { setBusy(false); render(); }
 }
+$('undo').onclick = () => {
+  for (const s of st.stops) if (st.undo.includes(number(s))) s.done = false;
+  st.undo = []; st.opened = ''; say(''); render();
+};
 $('route').onclick = () => createRoute('flex');
 $('optimize').onclick = () => createRoute('distance');
-$('clear').onclick = () => { if (confirm('¿Borrar todas las paradas?')) { st.stops = []; st.skipped = []; st.mode = 'flex'; st.ordered = false; say(''); render(); } };
+$('clear').onclick = () => { if (confirm('¿Borrar todas las paradas?')) { st.stops = []; st.skipped = []; st.opened = ''; st.undo = []; st.mode = 'flex'; st.ordered = false; say(''); render(); } };
 for (const k of ['nav', 'start']) { $(k).value = st[k]; $(k).onchange = () => { st[k] = $(k).value; render(); }; }
 render();

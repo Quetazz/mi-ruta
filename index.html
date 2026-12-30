@@ -44,11 +44,13 @@ details{margin-top:4px}summary{min-height:44px;padding:10px 0;font-weight:700;cu
 .me{border-radius:50%;background:#0a84ff;border:3px solid #fff;box-shadow:0 0 0 2px #0a84ff}
 .leaflet-popup-content{font:16px/1.35 ui-rounded,-apple-system,system-ui,sans-serif;width:230px!important}.leaflet-popup-content .btn,.leaflet-popup-content button{margin-top:8px;min-height:46px;font-size:16px}.leaflet-popup-content a.btn.go{color:var(--on)}.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:var(--card)!important;color:var(--ink)!important}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.big{min-height:84px;font-size:21px}.next details{margin:0}
 </style></head><body><main>
 <header><h1>Mi Ruta</h1>
   <div id="progress" hidden><div class="track"><div id="bar"></div></div><p class="soft" id="progressText"></p></div>
 </header>
 <section class="next" id="next" hidden></section>
+<button id="undo" hidden style="margin-bottom:16px"></button>
 <section id="mapBox" hidden><div id="map" role="region" aria-label="Mapa de todas las paradas"></div><p id="mapMsg" class="warn" hidden>No pude cargar el mapa. Revisa tu conexión.</p><button id="mapSize">Ver mapa en pantalla completa</button></section>
 <section class="stack">
   <div><input type="file" id="photos" accept="image/*" multiple><label class="btn go" for="photos" id="photosLabel">Agregar capturas de Flex</label></div>
@@ -68,4 +70,4 @@ details{margin-top:4px}summary{min-height:44px;padding:10px 0;font-weight:700;cu
   <div><label for="start">Salir desde (opcional)</label><input id="start" placeholder="Mi ubicación actual" autocomplete="off"></div>
 </section>
 <p class="soft">Las capturas se leen en tu teléfono. Para ubicar las paradas, las direcciones se envían al Censo de EE. UU. y a OpenStreetMap, y las coordenadas a OSRM. El mapa se descarga de OpenStreetMap.</p>
-</main><script type="module" src="app.js?v=5"></script></body></html>
+</main><script type="module" src="app.js?v=6"></script></body></html>
